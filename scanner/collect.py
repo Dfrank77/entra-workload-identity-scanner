@@ -1,0 +1,155 @@
+import asyncio
+import os
+from dataclasses import dataclass, field
+
+import aiohttp
+import msal
+
+GRAPH_V1 = "https://graph.microsoft.com/v1.0"
+GRAPH_BETA = "https://graph.microsoft.com/beta"
+SCOPE = ["https://graph.microsoft.com/.default"]
+
+APP_SELECT = ",".join([
+    "id", "appId", "displayName", "createdDateTime", "signInAudience",
+    "passwordCredentials", "keyCredentials", "requiredResourceAccess", "tags"
+])
+
+SP_SELECT = ",".join([
+    "id", "appId", "displayName", "accountEnabled", "servicePrincipalType",
+    "appOwnerOrganizationId", "passwordCredentials", "keyCredentials",
+    "appRoles", "tags",
+])
+
+
+@dataclass
+class Tenant:
+    applications: list = field(default_factory=list)
+    service_principals: list = field(default_factory=list)
+    app_role_assignments: dict = field(default_factory=dict)
+    oauth2_grants: list = field(default_factory=list)
+    sign_in_activity: dict = field(default_factory=dict)
+    ownerless_app_ids: set = field(default_factory=set)
+    ownerless_sp_ids: set = field(default_factory=set)
+
+
+class GraphClient:
+    def __init__(self, tenant_id, client_id, client_secret, concurrency=8):
+        self._app = msal.ConfidentialClientApplication(
+            client_id,
+            authority=f"https://login.microsoftonline.com/{tenant_id}",
+            client_credential=client_secret,
+        )
+        self._sem = asyncio.Semaphore(concurrency)
+        self._session = None
+        self._token = None
+
+    def _acquire_token(self):
+        result = self._app.acquire_token_silent(SCOPE, account=None)
+        if not result:
+            result = self._app.acquire_token_for_client(scopes=SCOPE)
+        if "access_token" not in result:
+            raise RuntimeError(f"token failed: {result.get('error_description')}")
+        return result["access_token"]
+
+    async def __aenter__(self):
+        self._token = self._acquire_token()
+        self._session = aiohttp.ClientSession(
+            headers={"Authorization": f"Bearer {self._token}"},
+            timeout=aiohttp.ClientTimeout(total=120),
+        )
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._session:
+            await self._session.close()
+
+    async def get(self, url, headers=None):
+        async with self._sem:
+            for attempt in range(5):
+                async with self._session.get(url, headers=headers) as resp:
+                    if resp.status == 429:
+                        wait = int(resp.headers.get("Retry-After", 2 ** attempt))
+                        await asyncio.sleep(wait)
+                        continue
+                    if resp.status == 401:
+                        self._token = self._acquire_token()
+                        self._session.headers["Authorization"] = f"Bearer {self._token}"
+                        continue
+                    resp.raise_for_status()
+                    return await resp.json()
+            raise RuntimeError(f"exhausted retries: {url}")
+
+    async def page(self, url, headers=None):
+        out = []
+        next_url = url
+        while next_url:
+            body = await self.get(next_url, headers=headers)
+            out.extend(body.get("value", []))
+            next_url = body.get("@odata.nextLink")
+        return out
+
+
+EVENTUAL = {"ConsistencyLevel": "eventual"}
+
+
+async def collect_applications(g):
+    return await g.page(f"{GRAPH_V1}/applications?$select={APP_SELECT}&$top=999")
+
+
+async def collect_service_principals(g):
+    return await g.page(f"{GRAPH_V1}/servicePrincipals?$select={SP_SELECT}&$top=999")
+
+
+async def collect_ownerless(g, resource):
+    url = (f"{GRAPH_V1}/{resource}"
+           "?$filter=owners/$count eq 0&$count=true&$select=id&$top=999")
+    rows = await g.page(url, headers=EVENTUAL)
+    return {r["id"] for r in rows}
+
+
+async def collect_oauth2_grants(g):
+    return await g.page(f"{GRAPH_V1}/oauth2PermissionGrants")
+
+
+async def collect_app_role_assignments(g, sp_ids):
+    async def one(sp_id):
+        rows = await g.page(f"{GRAPH_V1}/servicePrincipals/{sp_id}/appRoleAssignments")
+        return sp_id, rows
+    results = await asyncio.gather(*(one(i) for i in sp_ids))
+    return {k: v for k, v in results if v}
+
+
+async def collect_sign_in_activity(g):
+    try:
+        rows = await g.page(f"{GRAPH_BETA}/reports/servicePrincipalSignInActivities")
+    except Exception as e:
+        print(f"[warn] sign-in activity unavailable: {e}")
+        return {}
+    return {r["appId"]: r for r in rows if r.get("appId")}
+
+
+async def collect_all(tenant_id, client_id, client_secret):
+    async with GraphClient(tenant_id, client_id, client_secret) as g:
+        apps, sps, ownerless_apps, ownerless_sps, grants, activity = await asyncio.gather(
+            collect_applications(g),
+            collect_service_principals(g),
+            collect_ownerless(g, "applications"),
+            collect_ownerless(g, "servicePrincipals"),
+            collect_oauth2_grants(g),
+            collect_sign_in_activity(g),
+        )
+        candidate_ids = [
+            sp["id"] for sp in sps
+            if sp.get("servicePrincipalType") in ("Application", "ManagedIdentity")
+        ]
+        assignments = await collect_app_role_assignments(g, candidate_ids)
+
+    return Tenant(
+        applications=apps,
+        service_principals=sps,
+        app_role_assignments=assignments,
+        oauth2_grants=grants,
+        sign_in_activity=activity,
+        ownerless_app_ids=ownerless_apps,
+        ownerless_sp_ids=ownerless_sps,
+    )
