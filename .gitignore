@@ -1,5 +1,9 @@
 # Secrets
 .env
+.DS_Store
+out.txt
+scan-output.txt
+*.txt
 
 # Python
 .venv/
