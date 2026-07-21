@@ -6,12 +6,11 @@ from html import escape
 SEVERITY_ORDER = ["critical", "high", "medium", "low"]
 
 SEVERITY_STYLES = {
-    "critical": ("#7f1d1d", "#fef2f2"),
-    "high":     ("#9a3412", "#fff7ed"),
-    "medium":   ("#854d0e", "#fefce8"),
-    "low":      ("#1e40af", "#eff6ff"),
+    "critical": ("#ff0000", "#fecaca"),
+    "high":     ("#ea580c", "#fed7aa"),
+    "medium":   ("#eab308", "#fef9c3"),
+    "low":      ("#2563eb", "#bfdbfe"),
 }
-
 
 def render(tenant, findings, output_path):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -104,10 +103,15 @@ _HEAD = """<!doctype html>
   :root {{
     --bg: #f8fafc; --card: #fff; --border: #e2e8f0;
     --text: #0f172a; --muted: #64748b;
-    --sev-critical: #7f1d1d; --bg-critical: #fef2f2;
-    --sev-high: #9a3412; --bg-high: #fff7ed;
-    --sev-medium: #854d0e; --bg-medium: #fefce8;
-    --sev-low: #1e40af; --bg-low: #eff6ff;
+    --sev-critical: #ff0000;
+    --sev-high: #ea580c;
+    --sev-medium: #eab308;
+    --sev-low: #2563eb;
+
+    --bg-critical: #fecaca;
+    --bg-high: #fed7aa;
+    --bg-medium: #fef9c3;
+    --bg-low: #bfdbfe;
   }}
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
