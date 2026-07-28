@@ -27,7 +27,7 @@ Existing tools either require a paid CSPM suite or are fragmented PowerShell scr
 
 Run against a 72-app tenant seeded with intentional risk patterns via [entra-lab-seed](https://github.com/Dfrank77/entra-lab-seed):
 
-![Sample report](docs/sample-report.jpeg)
+![Sample report](docs/Entra_Workload_Identity_Scan.jpeg)
 
 69 findings across 4 severity levels. Every finding on the page is a real, intentional risk pattern surfaced by the scanner.
 
