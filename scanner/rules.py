@@ -1,6 +1,7 @@
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Iterator
 
+from entra_security_report import Finding, Subject
 from scanner.collect import Tenant
 
 NOW = datetime.now(timezone.utc)
@@ -26,14 +27,7 @@ SECRET_EXPIRY_WARN = timedelta(days=30)
 STALE_AFTER = timedelta(days=90)
 LONG_LIVED_SECRET = timedelta(days=365)
 
-
-@dataclass
-class Finding:
-    rule: str
-    severity: str
-    app_id: str
-    display_name: str
-    detail: str
+TOOL = "workload-identity"
 
 
 def _parse(dt):
@@ -50,7 +44,23 @@ def _permission_names(t):
     return index
 
 
-def rule_privileged_permissions(t):
+def _sp_subject(sp, sp_id):
+    return Subject(
+        type="service_principal",
+        id=sp.get("appId", sp_id),
+        display_name=sp.get("displayName", "?"),
+    )
+
+
+def _app_subject(app):
+    return Subject(
+        type="app",
+        id=app["appId"],
+        display_name=app["displayName"],
+    )
+
+
+def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
     names = _permission_names(t)
     by_oid = {sp["id"]: sp for sp in t.service_principals}
     for sp_id, assignments in t.app_role_assignments.items():
@@ -59,60 +69,96 @@ def rule_privileged_permissions(t):
             names.get((a.get("resourceId"), a.get("appRoleId")), a.get("appRoleId"))
             for a in assignments
         }
+        subject = _sp_subject(sp, sp_id)
         for perm in sorted(held & TIER0):
             yield Finding(
-                "tier0-application-permission", "critical",
-                sp.get("appId", sp_id), sp.get("displayName", "?"),
-                f"holds {perm}: can escalate to full tenant control",
+                tool=TOOL,
+                rule="tier0-application-permission",
+                severity="critical",
+                subject=subject,
+                title=f"Holds {perm}",
+                detail=f"Holds {perm}: can escalate to full tenant control",
+                evidence={"permission": perm, "tier": 0},
             )
         for perm in sorted(held & TIER1):
             yield Finding(
-                "broad-data-permission", "high",
-                sp.get("appId", sp_id), sp.get("displayName", "?"),
-                f"holds {perm} tenant-wide",
+                tool=TOOL,
+                rule="broad-data-permission",
+                severity="high",
+                subject=subject,
+                title=f"Holds {perm} tenant-wide",
+                detail=f"Holds {perm} tenant-wide",
+                evidence={"permission": perm, "tier": 1},
             )
 
 
-def rule_credential_hygiene(t):
+def rule_credential_hygiene(t: Tenant) -> Iterator[Finding]:
     for app in t.applications:
         creds = (app.get("passwordCredentials") or []) + (app.get("keyCredentials") or [])
         for c in creds:
             end = _parse(c.get("endDateTime"))
             start = _parse(c.get("startDateTime"))
             label = c.get("displayName") or c.get("keyId", "unnamed")
+            subject = _app_subject(app)
             if end and end < NOW:
                 yield Finding(
-                    "expired-credential", "medium",
-                    app["appId"], app["displayName"],
-                    f"credential '{label}' expired {(NOW - end).days}d ago",
+                    tool=TOOL,
+                    rule="expired-credential",
+                    severity="medium",
+                    subject=subject,
+                    title=f"Expired credential '{label}'",
+                    detail=f"Credential '{label}' expired {(NOW - end).days}d ago",
+                    evidence={
+                        "credential_name": label,
+                        "end_date": c.get("endDateTime"),
+                        "days_expired": (NOW - end).days,
+                    },
                 )
             elif end and end - NOW < SECRET_EXPIRY_WARN:
                 yield Finding(
-                    "expiring-credential", "low",
-                    app["appId"], app["displayName"],
-                    f"credential '{label}' expires in {(end - NOW).days}d",
+                    tool=TOOL,
+                    rule="expiring-credential",
+                    severity="low",
+                    subject=subject,
+                    title=f"Credential '{label}' expires soon",
+                    detail=f"Credential '{label}' expires in {(end - NOW).days}d",
+                    evidence={
+                        "credential_name": label,
+                        "end_date": c.get("endDateTime"),
+                        "days_remaining": (end - NOW).days,
+                    },
                 )
             if start and end and (end - start) > LONG_LIVED_SECRET:
                 yield Finding(
-                    "long-lived-credential", "medium",
-                    app["appId"], app["displayName"],
-                    f"credential '{label}' has a {(end - start).days}d lifetime",
+                    tool=TOOL,
+                    rule="long-lived-credential",
+                    severity="medium",
+                    subject=subject,
+                    title=f"Credential '{label}' has {(end - start).days}d lifetime",
+                    detail=f"Credential '{label}' has a {(end - start).days}d lifetime",
+                    evidence={
+                        "credential_name": label,
+                        "lifetime_days": (end - start).days,
+                    },
                 )
 
 
-def rule_orphaned(t):
+def rule_orphaned(t: Tenant) -> Iterator[Finding]:
     for app in t.applications:
         if app["id"] in t.ownerless_app_ids:
             has_creds = bool(app.get("passwordCredentials") or app.get("keyCredentials"))
             yield Finding(
-                "no-owner", "high" if has_creds else "medium",
-                app["appId"], app["displayName"],
-                "no owner assigned"
-                + (" and holds active credentials" if has_creds else ""),
+                tool=TOOL,
+                rule="no-owner",
+                severity="high" if has_creds else "medium",
+                subject=_app_subject(app),
+                title="No owner assigned",
+                detail="No owner assigned" + (" and holds active credentials" if has_creds else ""),
+                evidence={"has_credentials": has_creds},
             )
 
 
-def rule_stale(t):
+def rule_stale(t: Tenant) -> Iterator[Finding]:
     if not t.sign_in_activity:
         return
     for app in t.applications:
@@ -123,27 +169,44 @@ def rule_stale(t):
         has_creds = bool(app.get("passwordCredentials") or app.get("keyCredentials"))
         if not has_creds:
             continue
+        subject = _app_subject(app)
         if last is None:
             yield Finding(
-                "never-signed-in", "high",
-                app["appId"], app["displayName"],
-                "active credentials, no sign-in ever recorded",
+                tool=TOOL,
+                rule="never-signed-in",
+                severity="high",
+                subject=subject,
+                title="Never signed in",
+                detail="Active credentials, no sign-in ever recorded",
+                evidence={"has_credentials": True, "last_sign_in": None},
             )
         elif NOW - last > STALE_AFTER:
             yield Finding(
-                "stale-workload-identity", "high",
-                app["appId"], app["displayName"],
-                f"active credentials, last sign-in {(NOW - last).days}d ago",
+                tool=TOOL,
+                rule="stale-workload-identity",
+                severity="high",
+                subject=subject,
+                title=f"Not signed in for {(NOW - last).days}d",
+                detail=f"Active credentials, last sign-in {(NOW - last).days}d ago",
+                evidence={
+                    "last_sign_in": last.isoformat(),
+                    "days_since": (NOW - last).days,
+                },
             )
 
 
-def rule_multi_tenant_exposure(t):
+def rule_multi_tenant_exposure(t: Tenant) -> Iterator[Finding]:
     for app in t.applications:
-        if app.get("signInAudience") in ("AzureADMultipleOrgs", "AzureADandPersonalMicrosoftAccount"):
+        audience = app.get("signInAudience")
+        if audience in ("AzureADMultipleOrgs", "AzureADandPersonalMicrosoftAccount"):
             yield Finding(
-                "multi-tenant-app", "low",
-                app["appId"], app["displayName"],
-                f"signInAudience={app['signInAudience']}",
+                tool=TOOL,
+                rule="multi-tenant-app",
+                severity="low",
+                subject=_app_subject(app),
+                title=f"Multi-tenant app ({audience})",
+                detail=f"signInAudience={audience}: external identities can consent",
+                evidence={"sign_in_audience": audience},
             )
 
 
@@ -155,9 +218,9 @@ RULES = [
     rule_multi_tenant_exposure,
 ]
 
-SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 
-def run(t):
+def run(t: Tenant) -> list[Finding]:
     findings = [f for rule in RULES for f in rule(t)]
-    return sorted(findings, key=lambda f: (SEVERITY_ORDER[f.severity], f.display_name))
+    return sorted(findings, key=lambda f: (SEVERITY_ORDER[f.severity], f.subject.display_name))
