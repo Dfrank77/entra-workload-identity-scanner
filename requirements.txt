@@ -1,0 +1,19 @@
+# External dependencies (PyPI)
+aiohttp==3.14.2
+python-dotenv==1.2.2
+requests==2.34.2
+
+# Shared reporting library (NOT on PyPI - local sibling repo)
+# This tool imports `entra_security_report`, the shared findings model
+# and HTML renderer used across the Entra tool suite. It lives at
+# ../entra-security-report and must be importable. Install it into your
+# venv with:
+#
+#   pip install -e ../entra-security-report
+#
+# On Python 3.14, if the editable install is skipped (known setuptools
+# .pth issue), add the source directory to the venv instead:
+#
+#   echo 'export PYTHONPATH="/absolute/path/to/entra-security-report/src:$PYTHONPATH"' >> .venv/bin/activate
+#
+# Source: https://github.com/Dfrank77/entra-security-report

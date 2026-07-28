@@ -13,3 +13,4 @@ __pycache__/
 # Scan output (real tenant data)
 *.html
 *.json
+!requirements.txt
