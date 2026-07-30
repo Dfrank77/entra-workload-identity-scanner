@@ -30,6 +30,7 @@ class Tenant:
     sign_in_activity: dict = field(default_factory=dict)
     ownerless_app_ids: set = field(default_factory=set)
     ownerless_sp_ids: set = field(default_factory=set)
+    app_owners: dict = field(default_factory=dict)
 
 
 class GraphClient:
@@ -128,6 +129,14 @@ async def collect_sign_in_activity(g):
     return {r["appId"]: r for r in rows if r.get("appId")}
 
 
+async def collect_app_owners(g, app_ids):
+    async def one(app_id):
+        rows = await g.page(f"{GRAPH_V1}/applications/{app_id}/owners?$select=id&$top=999")
+        return app_id, [r["id"] for r in rows]
+    results = await asyncio.gather(*(one(i) for i in app_ids))
+    return {k: v for k, v in results if v}
+
+
 async def collect_all(tenant_id, client_id, client_secret):
     async with GraphClient(tenant_id, client_id, client_secret) as g:
         apps, sps, ownerless_apps, ownerless_sps, grants, activity = await asyncio.gather(
@@ -144,6 +153,9 @@ async def collect_all(tenant_id, client_id, client_secret):
         ]
         assignments = await collect_app_role_assignments(g, candidate_ids)
 
+        app_ids = [a["id"] for a in apps]
+        app_owners = await collect_app_owners(g, app_ids)
+
     return Tenant(
         applications=apps,
         service_principals=sps,
@@ -152,4 +164,5 @@ async def collect_all(tenant_id, client_id, client_secret):
         sign_in_activity=activity,
         ownerless_app_ids=ownerless_apps,
         ownerless_sp_ids=ownerless_sps,
+        app_owners=app_owners,
     )

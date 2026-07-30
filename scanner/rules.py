@@ -63,6 +63,11 @@ def _app_subject(app):
 def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
     names = _permission_names(t)
     by_oid = {sp["id"]: sp for sp in t.service_principals}
+    # Bridge SP -> application object id (shared appId), then to owners.
+    app_id_by_appid = {a["appId"]: a["id"] for a in t.applications if a.get("appId")}
+    def _owners_for(sp):
+        app_oid = app_id_by_appid.get(sp.get("appId"))
+        return t.app_owners.get(app_oid, []) if app_oid else []
     for sp_id, assignments in t.app_role_assignments.items():
         sp = by_oid.get(sp_id, {})
         held = {
@@ -70,6 +75,7 @@ def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
             for a in assignments
         }
         subject = _sp_subject(sp, sp_id)
+        owners = _owners_for(sp)
         for perm in sorted(held & TIER0):
             yield Finding(
                 tool=TOOL,
@@ -78,7 +84,7 @@ def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
                 subject=subject,
                 title=f"Holds {perm}",
                 detail=f"Holds {perm}: can escalate to full tenant control",
-                evidence={"permission": perm, "tier": 0},
+                evidence={"permission": perm, "tier": 0, "owner_ids": owners},
             )
         for perm in sorted(held & TIER1):
             yield Finding(
@@ -88,7 +94,7 @@ def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
                 subject=subject,
                 title=f"Holds {perm} tenant-wide",
                 detail=f"Holds {perm} tenant-wide",
-                evidence={"permission": perm, "tier": 1},
+                evidence={"permission": perm, "tier": 1, "owner_ids": owners},
             )
 
 

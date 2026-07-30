@@ -43,7 +43,7 @@ async def main():
     findings = run(t)
 
     # Persist to shared storage so the orchestrator can correlate later
-    storage = Storage(".findings")
+    storage = Storage()
     scan = Scan(tool="workload-identity", tenant_id=tenant_id)
     storage.record_scan(scan, findings)
 
