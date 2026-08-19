@@ -83,6 +83,14 @@ Prints a CLI summary and writes `scan-report.html` next to the script. The HTML 
 - The `no-owner` rule flags Microsoft first-party service principals as ownerless in some tenants. Filter them from your review, or extend the rule with an `appOwnerOrganizationId` exclusion for Microsoft's tenant ID.
 - Recently created delegated grants may not appear in `/oauth2PermissionGrants` until Graph replication catches up.
 
+## Author
+
+**Darius Frank** — IAM & Cloud Security
+
+- Portfolio: [dfrank-iam.com](https://dfrank-iam.com)
+- GitHub: [@Dfrank77](https://github.com/Dfrank77)
+- LinkedIn: [Darius Frank](https://www.linkedin.com/in/darius-frank-24a895192/)
+
 ## License
 
 MIT
