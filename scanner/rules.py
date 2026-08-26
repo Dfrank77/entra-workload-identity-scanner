@@ -68,6 +68,13 @@ def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
     def _owners_for(sp):
         app_oid = app_id_by_appid.get(sp.get("appId"))
         return t.app_owners.get(app_oid, []) if app_oid else []
+    def _ownership_confidence(sp_id, owners):
+        if not owners:
+            return "none"
+        sp_rbac = t.rbac_assignments.get(sp_id, [])
+        if not sp_rbac:
+            return "graph-only"
+        return "has-rbac"
     for sp_id, assignments in t.app_role_assignments.items():
         sp = by_oid.get(sp_id, {})
         held = {
@@ -84,7 +91,7 @@ def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
                 subject=subject,
                 title=f"Holds {perm}",
                 detail=f"Holds {perm}: can escalate to full tenant control",
-                evidence={"permission": perm, "tier": 0, "owner_ids": owners},
+                evidence={"permission": perm, "tier": 0, "owner_ids": owners, "ownership_confidence": _ownership_confidence(sp_id, owners)},
             )
         for perm in sorted(held & TIER1):
             yield Finding(
@@ -94,7 +101,7 @@ def rule_privileged_permissions(t: Tenant) -> Iterator[Finding]:
                 subject=subject,
                 title=f"Holds {perm} tenant-wide",
                 detail=f"Holds {perm} tenant-wide",
-                evidence={"permission": perm, "tier": 1, "owner_ids": owners},
+                evidence={"permission": perm, "tier": 1, "owner_ids": owners, "ownership_confidence": _ownership_confidence(sp_id, owners)},
             )
 
 
