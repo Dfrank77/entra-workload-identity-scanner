@@ -42,7 +42,12 @@ Async collection via Microsoft Graph:
 - `/reports/servicePrincipalSignInActivities` (beta) for sign-in history
 - Server-side ownership filtering via `$filter=owners/$count eq 0` with `ConsistencyLevel: eventual`
 
-Rules run over the collected snapshot and produce explainable findings — every finding carries the fact that produced it, not an opaque score.
+Azure Resource Manager (ARM) collection:
+
+- `/subscriptions` to enumerate all subscriptions the app can see
+- `/subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments` for RBAC role assignments per subscription, filtered locally to matching service principal object IDs
+
+Rules run over the collected snapshot and produce explainable findings — every finding carries the fact that produced it, not an opaque score. Ownership confidence is scored by combining Graph ownership data with ARM RBAC role assignments: `has-rbac` (owner confirmed by RBAC), `graph-only` (ownership from Graph only — may be stale), or `none` (no owner).
 
 ## Setup
 
@@ -64,6 +69,8 @@ Register an app in your Entra tenant with these Microsoft Graph **application** 
 
 Grant admin consent. Create a client secret. Copy `.env.example` to `.env` and fill in the values.
 
+For RBAC enrichment (ownership confidence scoring), assign the app the **Reader** role on each Azure subscription you want to scan. This is an Azure RBAC role assignment, not a Graph API permission — assign it under the subscription's **Access control (IAM)** blade in the Azure portal. Without it the scanner still works but all ownership confidence will show as `graph-only`.
+
 ```bash
 cp .env.example .env
 # edit .env with your TENANT_ID, CLIENT_ID, CLIENT_SECRET
@@ -82,6 +89,10 @@ Prints a CLI summary and writes `scan-report.html` next to the script. The HTML 
 - The beta sign-in activity endpoint has documented lag on multi-tenant apps. The `stale-workload-identity` rule degrades gracefully if the endpoint is unavailable.
 - The `no-owner` rule flags Microsoft first-party service principals as ownerless in some tenants. Filter them from your review, or extend the rule with an `appOwnerOrganizationId` exclusion for Microsoft's tenant ID.
 - Recently created delegated grants may not appear in `/oauth2PermissionGrants` until Graph replication catches up.
+
+## Acknowledgments
+
+Ownership confidence scoring was inspired by feedback from [Konrad Zawadka](https://www.linkedin.com/in/konrad-zawadka/) and his [OwnerLensLite](https://github.com/kodevza) approach to evidence-based ownership — treating Graph ownership as one signal among many rather than the single source of truth.
 
 ## Author
 
